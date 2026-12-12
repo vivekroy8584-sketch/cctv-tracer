@@ -1,0 +1,34 @@
+[
+  {
+    "id": "cam_test_1",
+    "name": "Gate Cam 1",
+    "lat": 22.5726,
+    "lng": 88.3639,
+    "source": "E:\\cctv-tracer\\cctv-tracer\\test_data\\cam1_gate.mp4",
+    "start_time": "2026-12-12T10:00:00"
+  },
+  {
+    "id": "cam_test_2",
+    "name": "Plaza Cam 2",
+    "lat": 22.5735,
+    "lng": 88.3649,
+    "source": "E:\\cctv-tracer\\cctv-tracer\\test_data\\cam2_plaza.mp4",
+    "start_time": "2026-12-12T10:00:25"
+  },
+  {
+    "id": "cam_test_3",
+    "name": "Exit Cam 3",
+    "lat": 22.5744,
+    "lng": 88.366,
+    "source": "E:\\cctv-tracer\\cctv-tracer\\test_data\\cam3_exit.mp4",
+    "start_time": "2026-12-12T10:00:50"
+  },
+  {
+    "id": "cam_test_4",
+    "name": "Distant Cam 4 (Speed Filter Test)",
+    "lat": 22.592,
+    "lng": 88.382,
+    "source": "E:\\cctv-tracer\\cctv-tracer\\test_data\\cam4_impossible_jump.mp4",
+    "start_time": "2026-12-12T10:00:26"
+  }
+]
