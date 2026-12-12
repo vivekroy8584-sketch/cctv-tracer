@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trace across cameras</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+:root{--bg:#f6f7f9;--panel:#fff;--ink:#14181f;--mute:#667085;--line:#e2e5ea;--accent:#d92d20}
+@media(prefers-color-scheme:dark){:root{--bg:#10141a;--panel:#171c24;--ink:#e8ebf0;--mute:#8b95a5;--line:#2a313c;--accent:#f97066}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;height:100vh;display:grid;grid-template-columns:360px 1fr;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif}
+aside{background:var(--panel);border-right:1px solid var(--line);overflow:auto}
+section{padding:14px 16px;border-bottom:1px solid var(--line)}
+h1{font-size:17px;margin:0 0 12px}h2{font-size:14px;margin:0 0 4px}p{margin:0;color:var(--mute)}
+.row{display:flex;gap:8px;align-items:center;margin-top:10px}.f{display:grid;gap:8px;margin-top:10px}
+input:not([type=range]):not([type=file]),select{width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
+input[type=file]{font:inherit;color:var(--mute);max-width:100%}
+button,.btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:7px 12px;border-radius:6px;cursor:pointer;font:inherit}
+button.go{background:var(--accent);border-color:var(--accent);color:#fff}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#tgt{width:56px;height:56px;object-fit:cover;border-radius:6px;background:var(--line)}
+input[type=range]{flex:1}ul{list-style:none;margin:0;padding:0}
+li{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line)}
+#list li{justify-content:flex-start;padding:10px 16px}#list img{width:44px;height:44px;object-fit:cover;border-radius:4px}small{color:var(--mute)}
+#msg{color:var(--accent)}
+#map{height:100%}.pin{background:var(--accent);color:#fff;border:2px solid #fff;border-radius:50%;text-align:center;line-height:20px;font-weight:600}
+@media(max-width:720px){body{grid-template-columns:1fr;grid-template-rows:50vh 1fr}#map{order:-1}}
+</style></head><body>
+<aside>
+ <section><h1>Trace across cameras</h1>
+  <h2>Reference photo</h2><p>A close crop of the person or object.</p>
+  <div class="row"><img id="tgt" alt=""><label class="btn">Choose photo<input id="file" type="file" accept="image/*" hidden></label></div></section>
+ <section><h2>Cameras</h2><p>Click the map or enter latitude/longitude to place each camera.</p>
+  <div class="f">
+   <input id="cname" placeholder="Camera name" aria-label="Camera name">
+   <select id="kind" aria-label="Source type"><option value="file">Recorded video</option><option value="url">Live stream</option></select>
+   <div class="row" id="vidw" style="margin-top:0"><label class="btn">Choose video<input id="vid" type="file" accept="video/*" hidden></label><small id="vname">No file chosen</small></div>
+   <label id="stw"><small>Clip start time (so cameras line up)</small><input id="st" type="datetime-local"></label>
+   <input id="url" hidden placeholder="rtsp://…, http://…, or 0 for webcam" aria-label="Stream URL">
+   <div class="row" style="margin-top:0">
+    <input id="lat" type="number" step="any" min="-90" max="90" placeholder="Latitude" aria-label="Latitude">
+    <input id="lng" type="number" step="any" min="-180" max="180" placeholder="Longitude" aria-label="Longitude">
+   </div>
+   <button id="add">Add camera</button><p id="msg" role="status"></p></div>
+  <ul id="cams"></ul></section>
+ <section><h2>Trace</h2>
+  <div class="row"><label for="thr">Match strictness</label><input id="thr" type="range" min="50" max="95" value="75"><output id="thv">75%</output></div>
+  <div class="row"><label for="mode">Path</label><select id="mode" style="flex:1"><option value="foot">Walking (streets)</option><option value="car">Driving (roads)</option><option value="straight">Straight line</option></select></div>
+  <div class="row"><button class="go" id="start">Start tracing</button><button id="stop">Stop</button></div>
+  <div class="row"><label for="rep">Replay</label><input id="rep" type="range" min="0" max="0" value="0"></div></section>
+ <ul id="list"><li><p>No sightings yet.</p></li></ul>
+</aside>
+<div id="map"></div>
+<script>
+const $=id=>document.getElementById(id),esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const msg=t=>$('msg').textContent=t;
+const map=L.map('map').setView([22.57,88.36],13);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
+const layer=L.layerGroup().addTo(map),camLayer=L.layerGroup().addTo(map);let data=[],pick=null,pickM=null,fitted=false;
+const routeCache=new Map(),routePending=new Set();
+function segKey(a,b,m){return `${a.lat.toFixed(6)},${a.lng.toFixed(6)}->${b.lat.toFixed(6)},${b.lng.toFixed(6)}:${m}`}
+function fetchRoute(key,a,b,mode){
+ if(routePending.has(key))return;
+ routePending.add(key);
+ fetch(`/api/route?lat1=${a.lat}&lng1=${a.lng}&lat2=${b.lat}&lng2=${b.lng}&mode=${encodeURIComponent(mode)}`)
+  .then(r=>r.ok?r.json():null)
+  .then(rt=>{if(rt)routeCache.set(key,rt);})
+  .catch(()=>{})
+  .finally(()=>{routePending.delete(key);render();});
+}
+async function loadCams(){
+ const c=await (await fetch('/api/cameras')).json();camLayer.clearLayers();
+ c.forEach(k=>L.circleMarker([k.lat,k.lng],{radius:7,color:'#667085',fillOpacity:.4}).bindTooltip(esc(k.name)).addTo(camLayer));
+ $('cams').innerHTML=c.length?c.map(k=>`<li><div><b>${esc(k.name)}</b><br><small>${k.kind}</small></div><button data-id="${k.id}">Remove</button></li>`).join(''):'';
+ if(c.length&&!fitted){fitted=true;map.fitBounds(c.map(k=>[k.lat,k.lng]),{padding:[50,50],maxZoom:16})}
+}
+$('cams').onclick=e=>{const id=e.target.dataset.id;if(id)fetch('/api/cameras/'+id,{method:'DELETE'}).then(loadCams)};
+function setLoc(lat,lng,pan){
+ const ok=Number.isFinite(lat)&&Number.isFinite(lng)&&lat>=-90&&lat<=90&&lng>=-180&&lng<=180;
+ if(pickM){map.removeLayer(pickM);pickM=null}
+ if(!ok){pick=null;return false}
+ pick={lat,lng};pickM=L.marker(pick).addTo(map);if(pan)map.panTo(pick);return true;
+}
+map.on('click',e=>{$('lat').value=e.latlng.lat.toFixed(6);$('lng').value=e.latlng.lng.toFixed(6);setLoc(e.latlng.lat,e.latlng.lng)});
+$('lat').oninput=$('lng').oninput=()=>setLoc(parseFloat($('lat').value),parseFloat($('lng').value),true);
+$('kind').onchange=()=>{const f=$('kind').value=='file';$('vidw').hidden=!f;$('stw').hidden=!f;$('url').hidden=f};
+$('vid').onchange=e=>{const f=e.target.files[0];$('vname').textContent=f?f.name:'No file chosen';if(f&&!$('cname').value.trim())$('cname').value=f.name.replace(/\.[^.]+$/,'')};
+$('add').onclick=async()=>{
+ const lat=parseFloat($('lat').value),lng=parseFloat($('lng').value);
+ if(!setLoc(lat,lng))return msg('Click the map or enter valid latitude (-90 to 90) and longitude (-180 to 180).');
+ const fd=new FormData();fd.append('name',$('cname').value||'Camera');fd.append('lat',lat);fd.append('lng',lng);
+ if($('kind').value=='file'){const f=$('vid').files[0];if(!f)return msg('Choose a video file.');fd.append('file',f);fd.append('start_time',$('st').value)}
+ else{if(!$('url').value.trim())return msg('Enter a stream URL or webcam number.');fd.append('url',$('url').value)}
+ msg('Adding…');const r=await fetch('/api/cameras',{method:'POST',body:fd});
+ if(!r.ok)return msg((await r.json()).error);
+ msg('');if(pickM){map.removeLayer(pickM);pickM=null}pick=null;$('lat').value='';$('lng').value='';$('cname').value='';$('vid').value='';$('vname').textContent='No file chosen';$('url').value='';loadCams();
+};
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;const fd=new FormData();fd.append('file',f);
+ await fetch('/api/target',{method:'POST',body:fd});$('tgt').src=URL.createObjectURL(f)};
+$('thr').oninput=e=>$('thv').textContent=e.target.value+'%';
+$('start').onclick=async()=>{const r=await fetch('/api/start?thr='+$('thr').value/100,{method:'POST'});msg(r.ok?'Tracing…':(await r.json()).error)};
+$('stop').onclick=()=>{fetch('/api/stop',{method:'POST'});msg('Stopped.')};
+function render(){
+ layer.clearLayers();const s=data.slice(0,+$('rep').value),mode=$('mode').value;
+ for(let i=1;i<s.length;i++){
+  const a=s[i-1],b=s[i];
+  if(a.cam===b.cam)continue;
+  const k=segKey(a,b,mode),rt=mode==='straight'?null:routeCache.get(k);
+  if(mode!=='straight'&&!rt)fetchRoute(k,a,b,mode);
+  const pts=rt?rt.points:[[a.lat,a.lng],[b.lat,b.lng]];
+  const line=L.polyline(pts,{color:'#d92d20',weight:rt&&rt.routed?4:3,opacity:rt&&rt.routed?.85:.7,dashArray:rt&&rt.routed?null:'6 6'}).addTo(layer);
+  if(rt&&rt.routed){
+   const via=rt.streets.length?`via ${esc(rt.streets.join(' → '))}`:'street route';
+   line.bindTooltip(`${esc(a.name)} → ${esc(b.name)}<br>${via} (${Math.round(rt.distance)} m)`);
+  }
+ }
+ s.forEach((x,i)=>L.marker([x.lat,x.lng],{icon:L.divIcon({className:'pin',html:i+1,iconSize:[24,24]})})
+  .bindPopup(`<b>${esc(x.name)}</b><br>${x.first.slice(11,19)} to ${x.last.slice(11,19)}<br>${Math.round(x.best*100)}% match<br><img src="${x.snap}" width="80">`).addTo(layer));
+ $('list').innerHTML=s.length?s.map((x,i)=>{
+  let via='';
+  if(i>0&&s[i-1].cam!==x.cam&&mode!=='straight'){
+   const rt=routeCache.get(segKey(s[i-1],x,mode));
+   if(rt&&rt.routed)via=`<br><small>via ${esc(rt.streets.join(' → ')||'streets')} · ${Math.round(rt.distance)} m</small>`;
+  }
+  return `<li><img src="${x.snap}" alt=""><div><b>${i+1}. ${esc(x.name)}</b><br><small>${x.first.replace('T',' ').slice(0,19)} · ${Math.round(x.best*100)}% match</small>${via}</div></li>`;
+ }).join(''):'<li><p>No sightings yet.</p></li>';
+}
+async function poll(){data=await (await fetch('/api/sightings')).json();const r=$('rep'),follow=+r.value>=+r.max;r.max=data.length;if(follow)r.value=data.length;render()}
+setInterval(poll,2000);$('rep').oninput=render;$('mode').onchange=render;loadCams();
+</script></body></html>
